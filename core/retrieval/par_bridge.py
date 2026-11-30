@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from typing import List, Sequence
 
 try:  # 包内相对导入；单独 import 时退回绝对导入
@@ -20,6 +21,15 @@ except ImportError:  # pragma: no cover
 MAX_SEED_DOCS = 3
 MAX_SEED_NODES = 2
 ENTRY_CHAR_LIMIT = 240
+
+
+@dataclass
+class ParAugmentResult:
+    """一次联想补充的结果，同时承载「为什么没补」的诊断信息。"""
+
+    added: int = 0
+    reason: str = ""
+    hops: List[int] = field(default_factory=list)
 
 
 class SqliteGraphView:
@@ -153,7 +163,7 @@ def augment_memory_list(
     min_hop: int = 2,
     max_extra: int = 3,
     min_edges: int = 20,
-) -> int:
+) -> ParAugmentResult:
     """就地往 memory_list 追加 PAR 联想到的深层记忆，返回追加条数。
 
     Args:
@@ -163,18 +173,24 @@ def augment_memory_list(
         enabled: 是否启用（配置项 graph_memory.par_enabled）。
         min_edges: 图谱边数下限，太稀疏直接跳过。
     """
-    if not enabled or not db_path or not memory_list or max_extra <= 0:
-        return 0
+    if not enabled:
+        return ParAugmentResult(reason="disabled")
+    if not db_path:
+        return ParAugmentResult(reason="no_db_path")
+    if not memory_list:
+        return ParAugmentResult(reason="no_recalled_memory")
+    if max_extra <= 0:
+        return ParAugmentResult(reason="max_extra_zero")
 
     with SqliteGraphView(db_path) as view:
         _, edges = view.graph_size()
         if edges < min_edges:
-            return 0
+            return ParAugmentResult(reason=f"graph_too_small(edges={edges})")
 
         seen = {m.get("id") for m in memory_list if m.get("id") is not None}
         seeds = view.seed_nodes_for_docs([m["id"] for m in memory_list if m.get("id") is not None])
         if not seeds:
-            return 0
+            return ParAugmentResult(reason="no_seed_node")
 
         retriever = ParRetriever(
             view,
@@ -187,10 +203,14 @@ def augment_memory_list(
         )
         result = retriever.retrieve(query, seeds)
         if not result.nodes:
-            return 0
+            return ParAugmentResult(reason="no_candidates")
 
         floor = min((float(m.get("score", 0.0) or 0.0) for m in memory_list), default=0.5)
         added = 0
+        candidate_hops = sorted(
+            {int(n.get("hop", 0)) for n in result.nodes if int(n.get("hop", 0)) > 0}
+        )
+        used_hops: List[int] = []
         for node in result.nodes:
             if int(node.get("hop", 0)) < min_hop:
                 continue
@@ -211,6 +231,11 @@ def augment_memory_list(
                 })
                 seen.add(doc_id)
                 added += 1
+                used_hops.append(int(node.get("hop", 0)))
                 if added >= max_extra:
-                    return added
-        return added
+                    return ParAugmentResult(added=added, reason="ok", hops=used_hops)
+        if added == 0:
+            return ParAugmentResult(
+                reason=f"no_new_deep(min_hop={min_hop},candidates={candidate_hops})"
+            )
+        return ParAugmentResult(added=added, reason="ok", hops=used_hops)

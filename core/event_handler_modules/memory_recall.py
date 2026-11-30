@@ -310,7 +310,7 @@ class MemoryRecall:
                         try:
                             from ..retrieval.par_bridge import augment_memory_list
 
-                            added = await asyncio.to_thread(
+                            par_result = await asyncio.to_thread(
                                 augment_memory_list,
                                 memory_list,
                                 query_for_search,
@@ -326,9 +326,21 @@ class MemoryRecall:
                                     "graph_memory.par_distance_decay", 0.85
                                 ),
                             )
-                            if added:
+                            if par_result.added:
                                 logger.debug(
-                                    f"[{session_id}] PAR 联想补充 {added} 条深层记忆"
+                                    f"[{session_id}] PAR 联想补充 "
+                                    f"{par_result.added} 条深层记忆 hop={par_result.hops}"
+                                )
+                                self._record_trace_note(
+                                    request_trace,
+                                    f"PAR 补充 {par_result.added} 条 hop={par_result.hops}",
+                                )
+                            else:
+                                logger.debug(
+                                    f"[{session_id}] PAR 未补充：{par_result.reason}"
+                                )
+                                self._record_trace_note(
+                                    request_trace, f"PAR 跳过：{par_result.reason}"
                                 )
                         except asyncio.CancelledError:
                             raise
