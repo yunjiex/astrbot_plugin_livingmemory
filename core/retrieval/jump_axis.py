@@ -37,7 +37,8 @@ class LMRelation(str, Enum):
     """边类型。
 
     前四个是 LM 现行取值（graph_extractor.py 里硬编码的），
-    后八个是需要抽取器升级后才会出现的语义关系。
+    中间八个是需要抽取器升级后才会出现的语义关系，
+    最后三个是 LM 重建图谱时实际写库的边（mentioned_in / describes / co_occurs_with）。
     """
 
     SUMMARY = "summary"
@@ -51,6 +52,10 @@ class LMRelation(str, Enum):
     ATTRIBUTE = "attribute"
     TEMPORAL = "temporal"
     TAXONOMIC = "taxonomic"
+    # LivingMemory 图重建实际产出的边（graph_extractor 内部命名）
+    MENTIONED_IN = "mentioned_in"
+    DESCRIBES = "describes"
+    CO_OCCURS = "co_occurs_with"
 
 
 # {节点类型: {关系类型: (正向权重, 反向权重)}}
@@ -148,6 +153,24 @@ JUMP_AXIS_RULES: Dict[LMNodeType, Dict[LMRelation, Tuple[float, float]]] = {
         LMRelation.TAXONOMIC: (0.3, 0.3),
     },
 }
+
+
+# LM 重建图谱实际写的是 mentioned_in / describes / co_occurs_with，
+# 早先的矩阵里没有它们；这里按语义补默认权重，再对 hub 型节点单独加权。
+_EDGE_DEFAULTS: Dict[LMRelation, Tuple[float, float]] = {
+    LMRelation.MENTIONED_IN: (0.7, 0.5),   # 记忆 <-> 它提到的实体
+    LMRelation.DESCRIBES: (0.8, 0.4),      # 描述关系，正向强
+    LMRelation.CO_OCCURS: (0.4, 0.4),      # 共现，弱关系
+}
+
+for _node_type, _table in JUMP_AXIS_RULES.items():
+    for _rel, _pair in _EDGE_DEFAULTS.items():
+        _table.setdefault(_rel, _pair)
+
+# 人是 hub：从人回到「提到他的记忆」比从记忆跳到人更有价值
+JUMP_AXIS_RULES[LMNodeType.PERSON][LMRelation.MENTIONED_IN] = (0.6, 0.85)
+# 主题节点同理，但弱一些
+JUMP_AXIS_RULES[LMNodeType.TOPIC][LMRelation.MENTIONED_IN] = (0.6, 0.7)
 
 
 def coerce_node_type(raw: object) -> LMNodeType:
