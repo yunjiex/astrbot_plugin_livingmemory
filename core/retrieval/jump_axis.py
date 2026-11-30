@@ -1,0 +1,218 @@
+"""跳转轴：把 LivingMemory 的关系类型映射到方向化扩展权重。
+
+LivingMemory 现有的 graph_edges.relation_type 只有 summary / fact / topic /
+participant 四种，且节点类型基本只有 person。要做 Ariadne 那种「沿关系有界联想」，
+先要有一张「从什么类型的节点出发，沿什么关系、朝哪个方向、扩多少」的权重表。
+
+本模块只依赖标准库，可直接放进
+`astrbot_plugin_livingmemory/core/retrieval/jump_axis.py`。
+
+权重语义：
+    0.0  该方向不扩展（结构性边、噪声边）
+    >0   扩展权重，越大越优先
+
+注意：LM 与 Ariadne 同为 AGPL-3.0，算法思路可互相借鉴；若直接复制对方源码，
+整体产物仍需以 AGPL-3.0 分发。
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Dict, Iterable, Tuple
+
+
+class LMNodeType(str, Enum):
+    """节点语义角色。前四个是 LM 已有类型，后两个为扩展预留。"""
+
+    PERSON = "person"
+    TOPIC = "topic"
+    EVENT = "event"
+    THING = "thing"
+    PREFERENCE = "preference"
+    PLAN = "plan"
+    UNKNOWN = "unknown"
+
+
+class LMRelation(str, Enum):
+    """边类型。
+
+    前四个是 LM 现行取值（graph_extractor.py 里硬编码的），
+    后八个是需要抽取器升级后才会出现的语义关系。
+    """
+
+    SUMMARY = "summary"
+    FACT = "fact"
+    TOPIC = "topic"
+    PARTICIPANT = "participant"
+    CAUSAL = "causal"
+    SEQUENCE = "sequence"
+    PREFERENCE = "preference"
+    SOCIAL = "social"
+    ATTRIBUTE = "attribute"
+    TEMPORAL = "temporal"
+    TAXONOMIC = "taxonomic"
+
+
+# {节点类型: {关系类型: (正向权重, 反向权重)}}
+# 正向 = 沿出边（当前节点 → 边指向的节点）；反向 = 沿入边回溯。
+JUMP_AXIS_RULES: Dict[LMNodeType, Dict[LMRelation, Tuple[float, float]]] = {
+    LMNodeType.PERSON: {
+        LMRelation.SOCIAL: (1.0, 1.0),
+        LMRelation.PREFERENCE: (0.9, 0.3),
+        LMRelation.ATTRIBUTE: (0.7, 0.5),
+        LMRelation.PARTICIPANT: (0.6, 0.8),
+        LMRelation.FACT: (0.5, 0.5),
+        LMRelation.SUMMARY: (0.3, 0.6),
+        LMRelation.TOPIC: (0.6, 0.4),
+        LMRelation.CAUSAL: (0.4, 0.5),
+        LMRelation.SEQUENCE: (0.3, 0.4),
+        LMRelation.TEMPORAL: (0.5, 0.2),
+        LMRelation.TAXONOMIC: (0.2, 0.0),  # 反向 0：不会从「被分类物」回溯到人
+    },
+    LMNodeType.TOPIC: {
+        LMRelation.TAXONOMIC: (0.8, 0.5),
+        LMRelation.TOPIC: (0.8, 0.8),
+        LMRelation.FACT: (0.7, 0.6),
+        LMRelation.SUMMARY: (0.6, 0.7),
+        LMRelation.CAUSAL: (0.5, 0.6),
+        LMRelation.SEQUENCE: (0.4, 0.5),
+        LMRelation.ATTRIBUTE: (0.6, 0.4),
+        LMRelation.PARTICIPANT: (0.3, 0.5),
+        LMRelation.SOCIAL: (0.2, 0.3),
+        LMRelation.PREFERENCE: (0.4, 0.2),
+        LMRelation.TEMPORAL: (0.4, 0.2),
+    },
+    LMNodeType.EVENT: {
+        LMRelation.CAUSAL: (0.9, 0.8),
+        LMRelation.SEQUENCE: (0.9, 0.7),
+        LMRelation.TEMPORAL: (0.8, 0.3),
+        LMRelation.PARTICIPANT: (0.7, 0.6),
+        LMRelation.FACT: (0.6, 0.6),
+        LMRelation.SUMMARY: (0.5, 0.7),
+        LMRelation.TOPIC: (0.5, 0.5),
+        LMRelation.ATTRIBUTE: (0.4, 0.3),
+        LMRelation.PREFERENCE: (0.3, 0.2),
+        LMRelation.SOCIAL: (0.2, 0.4),
+        LMRelation.TAXONOMIC: (0.2, 0.2),
+    },
+    LMNodeType.THING: {
+        LMRelation.ATTRIBUTE: (0.8, 0.7),
+        LMRelation.PREFERENCE: (0.7, 0.4),
+        LMRelation.TAXONOMIC: (0.6, 0.6),
+        LMRelation.FACT: (0.6, 0.6),
+        LMRelation.TOPIC: (0.5, 0.5),
+        LMRelation.SUMMARY: (0.4, 0.5),
+        LMRelation.PARTICIPANT: (0.4, 0.4),
+        LMRelation.CAUSAL: (0.2, 0.3),
+        LMRelation.SEQUENCE: (0.1, 0.2),
+        LMRelation.TEMPORAL: (0.2, 0.1),
+        LMRelation.SOCIAL: (0.1, 0.2),
+    },
+    LMNodeType.PREFERENCE: {
+        LMRelation.PREFERENCE: (0.7, 0.7),
+        LMRelation.ATTRIBUTE: (0.8, 0.5),
+        LMRelation.TOPIC: (0.6, 0.6),
+        LMRelation.FACT: (0.5, 0.5),
+        LMRelation.SUMMARY: (0.4, 0.5),
+        LMRelation.TEMPORAL: (0.3, 0.2),
+        LMRelation.CAUSAL: (0.2, 0.3),
+        LMRelation.SEQUENCE: (0.1, 0.1),
+        LMRelation.SOCIAL: (0.2, 0.2),
+        LMRelation.PARTICIPANT: (0.2, 0.3),
+        LMRelation.TAXONOMIC: (0.3, 0.4),
+    },
+    LMNodeType.PLAN: {
+        LMRelation.SEQUENCE: (1.0, 0.6),
+        LMRelation.CAUSAL: (0.8, 0.6),
+        LMRelation.TEMPORAL: (0.9, 0.4),
+        LMRelation.ATTRIBUTE: (0.6, 0.4),
+        LMRelation.PARTICIPANT: (0.7, 0.5),
+        LMRelation.FACT: (0.5, 0.5),
+        LMRelation.SUMMARY: (0.4, 0.6),
+        LMRelation.TOPIC: (0.5, 0.5),
+        LMRelation.PREFERENCE: (0.3, 0.2),
+        LMRelation.SOCIAL: (0.2, 0.3),
+        LMRelation.TAXONOMIC: (0.2, 0.2),
+    },
+    LMNodeType.UNKNOWN: {
+        LMRelation.SUMMARY: (0.5, 0.5),
+        LMRelation.FACT: (0.5, 0.5),
+        LMRelation.TOPIC: (0.5, 0.5),
+        LMRelation.PARTICIPANT: (0.5, 0.5),
+        LMRelation.CAUSAL: (0.3, 0.3),
+        LMRelation.SEQUENCE: (0.3, 0.3),
+        LMRelation.PREFERENCE: (0.3, 0.3),
+        LMRelation.SOCIAL: (0.3, 0.3),
+        LMRelation.ATTRIBUTE: (0.3, 0.3),
+        LMRelation.TEMPORAL: (0.3, 0.3),
+        LMRelation.TAXONOMIC: (0.3, 0.3),
+    },
+}
+
+
+def coerce_node_type(raw: object) -> LMNodeType:
+    """把库里存的字符串安全转成枚举；未知类型退到 UNKNOWN 而不是抛错。
+
+    LM 的 node_type 是 TEXT 列，历史数据里可能有任意值，一条脏数据不该让整次召回失败。
+    """
+    if isinstance(raw, LMNodeType):
+        return raw
+    try:
+        return LMNodeType(str(raw).strip().lower())
+    except (ValueError, AttributeError):
+        return LMNodeType.UNKNOWN
+
+
+def coerce_relation(raw: object) -> LMRelation:
+    """同上，未知关系类型退到 SUMMARY（LM 里最中性的一种）。"""
+    if isinstance(raw, LMRelation):
+        return raw
+    try:
+        return LMRelation(str(raw).strip().lower())
+    except (ValueError, AttributeError):
+        return LMRelation.SUMMARY
+
+
+def get_jump_weight(
+    source_type: object,
+    relation: object,
+    is_reverse: bool = False,
+) -> float:
+    """取「从 source_type 出发、沿 relation、正向/反向」的扩展权重。"""
+    st = coerce_node_type(source_type)
+    rel = coerce_relation(relation)
+    fwd, rev = JUMP_AXIS_RULES.get(st, {}).get(rel, (0.0, 0.0))
+    return float(rev if is_reverse else fwd)
+
+
+def expand_weights(
+    source_type: object,
+    candidates: Dict[str, Tuple[object, bool]],
+) -> Dict[str, float]:
+    """一次扩展中，给每条候选边打分。
+
+    Args:
+        source_type: 当前节点的类型。
+        candidates: {edge_id: (relation_type, is_reverse)}。
+
+    Returns:
+        {edge_id: weight}，权重为 0 的边不会出现在结果里。
+    """
+    out: Dict[str, float] = {}
+    for edge_id, (rel, is_reverse) in candidates.items():
+        w = get_jump_weight(source_type, rel, is_reverse)
+        if w > 0.0:
+            out[edge_id] = w
+    return out
+
+
+def axis_stats(rules: Iterable[Tuple[LMNodeType, Dict[LMRelation, Tuple[float, float]]]] | None = None):
+    """返回 (节点类型数, 关系类型数, 非零方向数)，用于配置页展示。"""
+    src = JUMP_AXIS_RULES.items() if rules is None else rules
+    nodes = rels = nonzero = 0
+    for _, table in src:
+        nodes += 1
+        for _, pair in table.items():
+            rels += 1
+            nonzero += int(pair[0] > 0) + int(pair[1] > 0)
+    return nodes, len(LMRelation), nonzero

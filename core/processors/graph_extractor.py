@@ -9,6 +9,31 @@ from ..models.graph_models import ExtractedGraph, GraphEdge, GraphEntry, GraphNo
 from .entity_resolver import EntityResolver
 
 
+SEMANTIC_RELATION_TYPES = (
+    "summary",
+    "fact",
+    "topic",
+    "participant",
+    "causal",
+    "sequence",
+    "preference",
+    "social",
+    "attribute",
+    "temporal",
+    "taxonomic",
+)
+
+
+def coerce_relation(raw: object) -> str:
+    """把抽取结果里的关系类型钳到已知枚举，未知值退回 summary。
+
+    加在抽取器入口之前，供后续把 LLM 输出的语义关系落库时复用；
+    当前抽取路径不调用它，因此对既有行为零影响。
+    """
+    value = str(raw or "").strip().lower()
+    return value if value in SEMANTIC_RELATION_TYPES else "summary"
+
+
 class GraphExtractor:
     """Turn memory summaries into nodes, edges, and searchable graph entries."""
 

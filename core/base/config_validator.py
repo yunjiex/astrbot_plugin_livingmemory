@@ -185,6 +185,10 @@ class GraphMemoryConfig(BaseModel):
     expansion_limit: int = Field(default=24, ge=1, le=200)
     expansion_hops: int = Field(default=1, ge=1, le=2)
     second_hop_weight: float = Field(default=0.4, ge=0.0, le=1.0)
+    par_enabled: bool = Field(default=False)
+    par_max_hops: int = Field(default=3, ge=1, le=6)
+    par_beam_width: int = Field(default=8, ge=1, le=64)
+    par_distance_decay: float = Field(default=0.85, ge=0.0, le=1.0)
     dynamic_route_weighting: bool = True
     max_topics_per_memory: int = Field(default=6, ge=1, le=20)
     max_participants_per_memory: int = Field(default=8, ge=1, le=30)

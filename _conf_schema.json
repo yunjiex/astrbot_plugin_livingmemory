@@ -729,6 +729,27 @@
         "hint": "启用后会同时维护文档路和图路，两边都支持关键词与向量检索，再统一融合召回结果。",
         "type": "object",
         "items": {
+            "par_enabled": {
+                "description": "启用 PAR 联想检索",
+                "hint": "在现有双路召回之后，沿图谱关系有界扩展，补充平面召回拿不到的深层记忆。",
+                "type": "bool",
+                "default": false
+            },
+            "par_max_hops": {
+                "description": "PAR 最大跳数",
+                "type": "int",
+                "default": 3
+            },
+            "par_beam_width": {
+                "description": "PAR 每跳保留候选数",
+                "type": "int",
+                "default": 8
+            },
+            "par_distance_decay": {
+                "description": "PAR 距离衰减",
+                "type": "float",
+                "default": 0.85
+            },
             "enabled": {
                 "description": "启用图记忆检索",
                 "hint": "开启后自动构建图节点、边和图向量索引。建议开启。",
