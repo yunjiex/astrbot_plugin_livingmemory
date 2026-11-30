@@ -30,6 +30,7 @@ class LMNodeType(str, Enum):
     THING = "thing"
     PREFERENCE = "preference"
     PLAN = "plan"
+    FACT = "fact"          # LM 重建图谱后 fact 节点占绝大多数
     UNKNOWN = "unknown"
 
 
@@ -137,6 +138,22 @@ JUMP_AXIS_RULES: Dict[LMNodeType, Dict[LMRelation, Tuple[float, float]]] = {
         LMRelation.TOPIC: (0.5, 0.5),
         LMRelation.PREFERENCE: (0.3, 0.2),
         LMRelation.SOCIAL: (0.2, 0.3),
+        LMRelation.TAXONOMIC: (0.2, 0.2),
+    },
+    LMNodeType.FACT: {
+        LMRelation.CAUSAL: (0.9, 0.6),        # 因果，叙事最强
+        LMRelation.SEQUENCE: (0.85, 0.5),     # 时序前后
+        LMRelation.TEMPORAL: (0.7, 0.3),
+        LMRelation.MENTIONED_IN: (0.6, 0.5),  # 说到谁
+        LMRelation.DESCRIBES: (0.55, 0.45),
+        LMRelation.CO_OCCURS: (0.35, 0.35),
+        LMRelation.FACT: (0.5, 0.5),
+        LMRelation.TOPIC: (0.45, 0.45),
+        LMRelation.SUMMARY: (0.3, 0.3),
+        LMRelation.PARTICIPANT: (0.5, 0.5),
+        LMRelation.PREFERENCE: (0.4, 0.3),
+        LMRelation.SOCIAL: (0.25, 0.25),
+        LMRelation.ATTRIBUTE: (0.4, 0.35),
         LMRelation.TAXONOMIC: (0.2, 0.2),
     },
     LMNodeType.UNKNOWN: {
