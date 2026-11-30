@@ -60,9 +60,108 @@ class GraphExtractor:
             if atoms
             else self._extract_legacy(source_memory_id, content, metadata)
         )
+        self._apply_relations(graph, source_memory_id, metadata)
         for entry in graph.entries:
             entry.metadata["adapter_id"] = (metadata or {}).get("adapter_id")
         return graph
+
+    # 允许落在图谱里的语义关系。LLM 输出越界时按 summary 处理，
+    # 和 jump_axis.coerce_relation 的白名单保持一致。
+    _RELATION_ALLOWED = frozenset(
+        {
+            "causal", "sequence", "temporal", "preference",
+            "social", "attribute", "taxonomic", "summary",
+        }
+    )
+
+    @staticmethod
+    def _bigrams(text: str) -> set[str]:
+        t = "".join(ch for ch in (text or "").lower() if not ch.isspace())
+        return {t[i: i + 2] for i in range(len(t) - 1)} or ({t} if t else set())
+
+    def _match_fact(self, facts: list, text: str):
+        """把 LLM 给的短事实对齐到已有的 fact 节点。"""
+        target = str(text or "").strip()
+        if not target:
+            return None
+        tb = self._bigrams(target)
+        best, best_score = None, 0.0
+        for node in facts:
+            value = str(getattr(node, "value", "") or "")
+            if not value:
+                continue
+            if value == target or value in target or target in value:
+                return node
+            vb = self._bigrams(value)
+            if not vb:
+                continue
+            score = len(vb & tb) / min(len(vb), len(tb))
+            if score > best_score:
+                best, best_score = node, score
+        return best if best_score >= 0.6 else None
+
+    def _apply_relations(
+        self,
+        graph: ExtractedGraph,
+        source_memory_id: int,
+        metadata: dict[str, Any] | None,
+    ) -> None:
+        """把 metadata["relations"] 里的语义关系落成事实之间的边。
+
+        relations 结构（LLM 产出，可选）：
+            [{"from": "短事实A", "to": "短事实B", "type": "causal"}]
+
+        from/to 用短文本而不是下标，是因为实际走上哪条抽取路径（atoms 还是
+        legacy）取决于有没有原子，下标对不上。这里按文本相似度对齐到已建好的
+        fact 节点，两条路径都能用。
+        """
+        relations = (metadata or {}).get("relations")
+        if not isinstance(relations, list) or not relations:
+            return
+        facts = [n for n in graph.nodes if getattr(n, "node_type", "") == "fact"]
+        if len(facts) < 2:
+            return
+
+        session_id = (metadata or {}).get("session_id")
+        persona_id = (metadata or {}).get("persona_id")
+        for item in relations[:12]:
+            if not isinstance(item, dict):
+                continue
+            rel_type = str(item.get("type") or "").strip().lower()
+            if rel_type not in self._RELATION_ALLOWED:
+                rel_type = "summary"
+            src = self._match_fact(facts, item.get("from"))
+            dst = self._match_fact(facts, item.get("to"))
+            if src is None or dst is None or src.node_key == dst.node_key:
+                continue
+            try:
+                confidence = float(item.get("confidence", 0.7))
+            except (TypeError, ValueError):
+                confidence = 0.7
+            graph.edges.append(
+                GraphEdge(
+                    source_key=src.node_key,
+                    target_key=dst.node_key,
+                    relation_type=rel_type,
+                    source_memory_id=source_memory_id,
+                    confidence=max(0.0, min(1.0, confidence)),
+                    metadata={"origin": "llm_relations"},
+                )
+            )
+            payload = f"rel|{source_memory_id}|{rel_type}|{src.node_key}|{dst.node_key}"
+            graph.entries.append(
+                GraphEntry(
+                    entry_key=hashlib.sha1(payload.encode("utf-8")).hexdigest(),
+                    source_memory_id=source_memory_id,
+                    session_id=session_id,
+                    persona_id=persona_id,
+                    entry_type="edge",
+                    content=f"{src.value} --{rel_type}-> {dst.value}",
+                    metadata={"graph_confidence": confidence, "origin": "llm_relations"},
+                    node_keys=[src.node_key, dst.node_key],
+                    relation_type=rel_type,
+                )
+            )
 
     def _participant_nodes(
         self, metadata: dict[str, Any]
