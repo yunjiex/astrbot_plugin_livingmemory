@@ -35,11 +35,18 @@ class ParAugmentResult:
 class SqliteGraphView:
     """LivingMemory 图谱的只读视图，满足 ParRetriever 的 GraphView 协议。"""
 
-    def __init__(self, db_path: str, timeout: float = 3.0) -> None:
+    def __init__(
+        self,
+        db_path: str,
+        timeout: float = 3.0,
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> None:
         self.conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=timeout)
         self.conn.row_factory = sqlite3.Row
         self._nodes: dict[str, dict] = {}
         self._edges: dict[str, list] = {}
+        self._scopes: dict[int, set[str]] = {}
+        self.allowed_scopes = {str(s) for s in (allowed_scopes or []) if s}
 
     def close(self) -> None:
         self.conn.close()
@@ -102,10 +109,41 @@ class SqliteGraphView:
              "FROM graph_edges WHERE target_node_id = ? AND status = 'active'", True),
         ):
             for r in self.conn.execute(sql, (nid,)).fetchall():
+                if not self._scope_ok(str(r["nb"])):
+                    continue
                 strength = max(0.0, min(1.0, float(r["weight"]) * float(r["confidence"])))
                 out.append((str(r["nb"]), r["relation_type"], reverse, strength))
         self._edges[key] = out
         return out
+
+    def node_scopes(self, node_id: str) -> set[str]:
+        """节点挂在哪些会话上。person 这类全局实体可能横跨多个群。"""
+        nid = self._as_int(node_id)
+        if nid is None:
+            return set()
+        cached = self._scopes.get(nid)
+        if cached is not None:
+            return cached
+        rows = self.conn.execute(
+            "SELECT DISTINCT ge.session_id AS sid FROM graph_entries ge "
+            "JOIN graph_entry_nodes gen ON gen.entry_id = ge.id "
+            "WHERE gen.node_id = ? AND ge.session_id IS NOT NULL",
+            (nid,),
+        ).fetchall()
+        scopes = {str(r["sid"]) for r in rows if r["sid"]}
+        self._scopes[nid] = scopes
+        return scopes
+
+    def _scope_ok(self, node_id: str) -> bool:
+        """没有限制时放行；有限制时要求节点至少挂在一个允许的会话上。
+
+        放在扩展阶段而不是事后过滤，是因为跨群候选会先占满 beam 名额，
+        把真正同会话的候选挤掉——事后过滤等于白扩。
+        """
+        if not self.allowed_scopes:
+            return True
+        scopes = self.node_scopes(node_id)
+        return bool(scopes & self.allowed_scopes)
 
     def seed_nodes_for_docs(self, doc_ids: Sequence[int], limit: int = MAX_SEED_NODES) -> List[str]:
         """选种子节点：优先取 fact，避开 person/topic 这类 hub。
@@ -216,7 +254,7 @@ def augment_memory_list(
     if max_extra <= 0:
         return ParAugmentResult(reason="max_extra_zero")
 
-    with SqliteGraphView(db_path) as view:
+    with SqliteGraphView(db_path, allowed_scopes=session_scopes) as view:
         _, edges = view.graph_size()
         if edges < min_edges:
             return ParAugmentResult(reason=f"graph_too_small(edges={edges})")
