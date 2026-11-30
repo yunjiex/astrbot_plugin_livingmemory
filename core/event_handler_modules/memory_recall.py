@@ -325,6 +325,13 @@ class MemoryRecall:
                                 distance_decay=self.config_manager.get(
                                     "graph_memory.par_distance_decay", 0.85
                                 ),
+                                # 第一人称记忆不能跨作用域串：人格必须一致，
+                                # 会话必须落在本轮可读范围内（含频道公共记忆）。
+                                session_scopes=[
+                                    recall_session_id,
+                                    *(recall_access.extra_read_scopes or []),
+                                ],
+                                persona_id=recall_persona_id,
                             )
                             if par_result.added:
                                 logger.debug(

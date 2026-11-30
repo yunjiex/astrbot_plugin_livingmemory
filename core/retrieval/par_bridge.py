@@ -151,6 +151,17 @@ class SqliteGraphView:
         return int(nodes), int(edges)
 
 
+def _scope_allowed(metadata: dict, scopes: Sequence[str] | None, persona_id: str | None) -> bool:
+    """按 LivingMemory 的召回语义过滤：人格必须一致，会话必须在允许集合内。"""
+    if persona_id is not None and metadata.get("persona_id") != persona_id:
+        return False
+    if scopes:
+        stored = metadata.get("session_id")
+        if stored is None or stored not in scopes:
+            return False
+    return True
+
+
 def augment_memory_list(
     memory_list: List[dict],
     query: str,
@@ -163,6 +174,8 @@ def augment_memory_list(
     min_hop: int = 2,
     max_extra: int = 3,
     min_edges: int = 20,
+    session_scopes: Sequence[str] | None = None,
+    persona_id: str | None = None,
 ) -> ParAugmentResult:
     """就地往 memory_list 追加 PAR 联想到的深层记忆，返回追加条数。
 
@@ -172,6 +185,11 @@ def augment_memory_list(
         db_path: LivingMemory 的 livingmemory.db 路径。
         enabled: 是否启用（配置项 graph_memory.par_enabled）。
         min_edges: 图谱边数下限，太稀疏直接跳过。
+        session_scopes: 允许读取的会话作用域集合；None 表示不过滤。
+        persona_id: 只取该人格的记忆；None 表示不过滤。
+
+    作用域过滤不是可选项：记忆正文是第一人称，跨作用域补进来会被模型读成
+    「自己的回忆」，等于把别人会话里的事装进当前人格。宁可漏，不可错。
     """
     if not enabled:
         return ParAugmentResult(reason="disabled")
@@ -207,6 +225,7 @@ def augment_memory_list(
 
         floor = min((float(m.get("score", 0.0) or 0.0) for m in memory_list), default=0.5)
         added = 0
+        filtered = 0
         candidate_hops = sorted(
             {int(n.get("hop", 0)) for n in result.nodes if int(n.get("hop", 0)) > 0}
         )
@@ -219,6 +238,9 @@ def augment_memory_list(
                     continue
                 doc = view.document(doc_id)
                 if not doc or not doc["content"].strip():
+                    continue
+                if not _scope_allowed(doc["metadata"], session_scopes, persona_id):
+                    filtered += 1
                     continue
                 memory_list.append({
                     "id": doc_id,
@@ -235,7 +257,8 @@ def augment_memory_list(
                 if added >= max_extra:
                     return ParAugmentResult(added=added, reason="ok", hops=used_hops)
         if added == 0:
+            suffix = f",scope_filtered={filtered}" if filtered else ""
             return ParAugmentResult(
-                reason=f"no_new_deep(min_hop={min_hop},candidates={candidate_hops})"
+                reason=f"no_new_deep(min_hop={min_hop},candidates={candidate_hops}{suffix})"
             )
         return ParAugmentResult(added=added, reason="ok", hops=used_hops)

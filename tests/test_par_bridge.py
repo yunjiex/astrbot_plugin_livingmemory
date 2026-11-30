@@ -16,7 +16,7 @@ from astrbot_plugin_livingmemory.core.retrieval.par_bridge import (
 )
 
 
-def _build_db(path: Path, edges: int = 25) -> Path:
+def _build_db(path: Path, edges: int = 25, doc2_meta: str = "{}") -> Path:
     con = sqlite3.connect(path)
     con.executescript(
         """
@@ -33,7 +33,7 @@ def _build_db(path: Path, edges: int = 25) -> Path:
         "INSERT INTO documents (id, content, metadata) VALUES (?,?,?)",
         [
             (1, "下周去杭州出差三天", '{"create_time": 100, "importance": 0.7}'),
-            (2, "杭州暴雨航班取消改签第二天", '{"create_time": 200}'),
+            (2, "杭州暴雨航班取消改签第二天", doc2_meta),
         ],
     )
     con.executemany(
@@ -131,3 +131,57 @@ def test_max_extra_zero(tmp_path: Path) -> None:
     )
     assert result.added == 0
     assert result.reason == "max_extra_zero"
+
+
+def test_scope_filter_blocks_other_session(tmp_path: Path) -> None:
+    """第一人称记忆不能跨会话串：别的会话的回忆不该补进来。"""
+    db = _build_db(
+        tmp_path / "lm.db",
+        doc2_meta='{"create_time": 200, "session_id": "其他会话"}',
+    )
+    memory_list = _base_list()
+    result = augment_memory_list(
+        memory_list,
+        "上次出差后来怎样",
+        str(db),
+        enabled=True,
+        session_scopes=["当前会话"],
+        persona_id="p1",
+    )
+    assert result.added == 0
+    assert "scope_filtered=" in result.reason or "no_new_deep" in result.reason
+    assert [m["id"] for m in memory_list] == [1]
+
+
+def test_scope_filter_blocks_other_persona(tmp_path: Path) -> None:
+    db = _build_db(
+        tmp_path / "lm.db",
+        doc2_meta='{"create_time": 200, "session_id": "当前会话", "persona_id": "p2"}',
+    )
+    memory_list = _base_list()
+    result = augment_memory_list(
+        memory_list,
+        "上次出差后来怎样",
+        str(db),
+        enabled=True,
+        session_scopes=["当前会话"],
+        persona_id="p1",
+    )
+    assert result.added == 0
+
+
+def test_scope_filter_allows_same_scope(tmp_path: Path) -> None:
+    db = _build_db(
+        tmp_path / "lm.db",
+        doc2_meta='{"create_time": 200, "session_id": "当前会话", "persona_id": "p1"}',
+    )
+    memory_list = _base_list()
+    result = augment_memory_list(
+        memory_list,
+        "上次出差后来怎样",
+        str(db),
+        enabled=True,
+        session_scopes=["当前会话"],
+        persona_id="p1",
+    )
+    assert result.added >= 1
