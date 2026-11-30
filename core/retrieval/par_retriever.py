@@ -21,7 +21,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Protocol, Sequence, Tuple
 
-from .jump_axis import coerce_node_type, get_jump_weight
+try:  # 包内相对导入；单独跑测试时退回绝对导入
+    from .jump_axis import coerce_node_type, get_jump_weight
+except ImportError:  # pragma: no cover
+    from jump_axis import coerce_node_type, get_jump_weight
 
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 

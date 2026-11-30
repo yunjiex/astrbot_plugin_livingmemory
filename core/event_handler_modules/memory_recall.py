@@ -304,6 +304,40 @@ class MemoryRecall:
                         for mem in recalled_memories
                     ]
 
+                    # PAR 联想补充：沿图谱关系有界扩展，补上平面召回拿不到的深层记忆。
+                    # 未启用、图谱过疏或任何异常都静默跳过，不影响主注入。
+                    if self.config_manager.get("graph_memory.par_enabled", False):
+                        try:
+                            from ..retrieval.par_bridge import augment_memory_list
+
+                            added = await asyncio.to_thread(
+                                augment_memory_list,
+                                memory_list,
+                                query_for_search,
+                                str(getattr(self.memory_engine, "db_path", "") or ""),
+                                enabled=True,
+                                max_hops=self.config_manager.get(
+                                    "graph_memory.par_max_hops", 3
+                                ),
+                                beam_width=self.config_manager.get(
+                                    "graph_memory.par_beam_width", 8
+                                ),
+                                distance_decay=self.config_manager.get(
+                                    "graph_memory.par_distance_decay", 0.85
+                                ),
+                            )
+                            if added:
+                                logger.debug(
+                                    f"[{session_id}] PAR 联想补充 {added} 条深层记忆"
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.debug(
+                                f"[{session_id}] PAR 联想补充失败（忽略）",
+                                exc_info=True,
+                            )
+
                     # 输出详细记忆信息
                     for i, mem in enumerate(recalled_memories, 1):
                         score_val = safe_float(getattr(mem, "final_score", 0.0), 0.0)
