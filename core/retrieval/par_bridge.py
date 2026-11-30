@@ -108,18 +108,32 @@ class SqliteGraphView:
         return out
 
     def seed_nodes_for_docs(self, doc_ids: Sequence[int], limit: int = MAX_SEED_NODES) -> List[str]:
+        """选种子节点：优先取 fact，避开 person/topic 这类 hub。
+
+        person 节点动辄挂着几十条边。一旦它进种子就被标成 visited，
+        后续 hop 再想「经由它扩到别的记忆」时全部被过滤，多跳退化成单跳。
+        """
         ids = [self._as_int(d) for d in doc_ids]
         ids = [d for d in ids if d is not None]
         if not ids:
             return []
         marks = ",".join("?" * len(ids))
-        rows = self.conn.execute(
-            f"SELECT DISTINCT gen.node_id AS nid FROM graph_entries ge "
-            f"JOIN graph_entry_nodes gen ON gen.entry_id = ge.id "
-            f"WHERE ge.source_memory_id IN ({marks}) LIMIT ?",
-            (*ids, limit),
-        ).fetchall()
-        return [str(r["nid"]) for r in rows]
+        for node_type in ("fact", None):
+            where = f" AND gn.node_type = ?" if node_type else ""
+            params: list = [*ids]
+            if node_type:
+                params.append(node_type)
+            params.append(limit)
+            rows = self.conn.execute(
+                f"SELECT DISTINCT gn.id AS nid FROM graph_entries ge "
+                f"JOIN graph_entry_nodes gen ON gen.entry_id = ge.id "
+                f"JOIN graph_nodes gn ON gn.id = gen.node_id "
+                f"WHERE ge.source_memory_id IN ({marks}){where} LIMIT ?",
+                params,
+            ).fetchall()
+            if rows:
+                return [str(r["nid"]) for r in rows]
+        return []
 
     def memories_for_node(self, node_id: str, limit: int = 2) -> List[int]:
         nid = self._as_int(node_id)
@@ -134,8 +148,10 @@ class SqliteGraphView:
         return [int(r["mid"]) for r in rows if r["mid"] is not None]
 
     def document(self, doc_id: int) -> dict | None:
+        # documents 的正文列叫 text，不是 content（本地测试库用错过一次）
         row = self.conn.execute(
-            "SELECT id, content, metadata FROM documents WHERE id = ?", (int(doc_id),)
+            "SELECT id, text AS content, metadata FROM documents WHERE id = ?",
+            (int(doc_id),),
         ).fetchone()
         if row is None:
             return None
